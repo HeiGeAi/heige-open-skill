@@ -10,17 +10,20 @@
     3. git 历史: 邮箱只允许 noreply, commit 信息禁 Co-Authored-By;
        默认检查全历史, --git-range 只检查指定提交范围
     4. SKILL.md frontmatter: 顶层键白名单, name 与目录名一致
-    5. 外部实体扫描: 域名 / 邮箱 / GitHub 句柄清单, 供人工核查
+    5. 源码和文档检查凭证、邮箱、当前用户路径与可选私有词表，另列文档域名与句柄
     6. --check-links: README 外链存活检查
 
 退出码: 有 ERROR 时为 1, 否则 0。WARN 逐条人工判断。
 """
 
 import argparse
+import ipaddress
+import os
 import re
 import subprocess
 import sys
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 
 ALLOWED_EMAIL_SUFFIX = "@users.noreply.github.com"
@@ -59,12 +62,21 @@ def check_license(root):
     if not lic.exists():
         return
     text = lic.read_text(encoding="utf-8", errors="replace")
-    if "PolyForm Noncommercial" in text:
+    spdx = re.search(r"^SPDX-License-Identifier:\s*([^\r\n]+)", text, re.M)
+    identifier = spdx.group(1).strip() if spdx else ""
+    if identifier == "LicenseRef-MITNC-1.0":
+        infos.append("协议: LicenseRef-MITNC-1.0 (MIT + NO CLAUDE)")
+        if "MIT + NO CLAUDE" not in text or "Excluded Party" not in text:
+            errors.append("MITNC 标识与协议正文不一致，请核对 LICENSE")
+    elif identifier and identifier not in {"MIT", "PolyForm-Noncommercial-1.0.0"}:
+        warns.append("自定义或未识别的 SPDX 标识，人工确认协议选型")
+    elif "PolyForm Noncommercial" in text:
         infos.append("协议: PolyForm Noncommercial 1.0.0")
         if not re.search(r"^Required Notice: Copyright .*HeiGeAi", text, re.M):
             errors.append("PolyForm LICENSE 缺开头的 Required Notice 行"
                           "(Required Notice: Copyright <年> HeiGeAi (Blake Xu) (https://github.com/HeiGeAi))")
-    elif "MIT License" in text or "Permission is hereby granted, free of charge" in text:
+    elif identifier == "MIT" or (not identifier and
+            re.match(r"^(?:The )?MIT License\s*$", text.lstrip("\ufeff \r\n"), re.M)):
         infos.append("协议: MIT")
         if "HeiGeAi" not in text:
             warns.append("MIT LICENSE 的 Copyright 行没写 HeiGeAi (Blake Xu)")
@@ -119,14 +131,12 @@ def check_git_history(root, git_range=None):
     for ident in idents:
         fields = ident.split("\x00")
         if len(fields) != 4:
-            errors.append(f"{scope}身份字段解析异常: {ident!r}")
+            errors.append(f"{scope}身份字段解析异常")
             continue
         # author 与 committer 身份同等对待, 两者都会进入公开 git 历史
-        for name, email in ((fields[0], fields[1]), (fields[2], fields[3])):
-            email_lc = email.lower()
-            if not email_lc.endswith(ALLOWED_EMAIL_SUFFIX) and email_lc not in ALLOWED_SERVICE_EMAILS:
-                errors.append(f"{scope}有非 noreply 邮箱: {name} <{email}> "
-                              "(私人邮箱进公开历史要 force push 重写才能洗掉, 推送前必须清)")
+        for role, email in (("author", fields[1]), ("committer", fields[3])):
+            if not public_git_email(email):
+                errors.append(f"{scope}的 {role} 有非 noreply 邮箱，请核对提交身份")
     if re.search(r"co-authored-by", bodies, re.I):
         errors.append(f"{scope}的 commit 信息里有 Co-Authored-By 标记, 公开仓库不允许")
     if git_range:
@@ -174,13 +184,127 @@ REAL_TLDS = {"com", "net", "org", "io", "ai", "cn", "dev", "app", "me", "co",
              "example", "invalid", "test"}
 
 
-def scan_doc_files(root):
-    # 虚构实体核查针对读者会看到的文档; 代码文件里的标识符误报太多, 交给人工清单
-    exts = {".md", ".txt", ".html"}
-    for p in root.rglob("*"):
-        if p.is_file() and p.suffix in exts and ".git" not in p.parts \
-                and "node_modules" not in p.parts and "dist" not in p.parts:
-            yield p
+# 发布范围由 Git 定义，包含受版本控制的生成物和未忽略的新文件。
+def public_files(root):
+    if (root / ".git").exists():
+        try:
+            paths = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--cached", "--others",
+                 "--exclude-standard", "-z"], capture_output=True, check=True,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError):
+            errors.append("无法读取待发布文件列表，请核对 Git 工作区")
+            return
+        for item in paths.split(b"\0"):
+            if item:
+                yield root / os.fsdecode(item)
+    else:
+        def failed(_):
+            errors.append("无法完整遍历待发布目录")
+        for parent, dirs, files in os.walk(root, onerror=failed):
+            dirs[:] = sorted(set(dirs) - {".git", "node_modules", ".venv", "__pycache__"})
+            for name in sorted(files):
+                yield Path(parent) / name
+
+
+EMAIL = re.compile(
+    r"(?<![a-z0-9_.+-])([a-z0-9_.+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,})(?![a-z0-9_-])", re.I | re.ASCII)
+CREDENTIAL = re.compile(
+    r"(?<![a-zA-Z0-9_-])(?:(?:sk-|gh[pousr]_|github_pat_|sk_live_|xox[baprs]-|AKIA)"
+    r"[a-zA-Z0-9_-]{17,}|-----BEGIN (?:OPENSSH |EC |RSA |DSA |ENCRYPTED )?PRIVATE KEY-----)")
+RESERVED = ("example.com", "example.net", "example.org", "example", "invalid", "test")
+
+
+def public_git_email(email):
+    lowered = email.lower()
+    return lowered in ALLOWED_SERVICE_EMAILS or (
+        lowered.endswith(ALLOWED_EMAIL_SUFFIX) and lowered.count("@") == 1
+        and bool(lowered.split("@")[0]))
+
+
+def private_email(match):
+    address = match.group(1).lower()
+    domain = address.split("@")[1]
+    if public_git_email(address) or any(domain == d or domain.endswith("." + d) for d in RESERVED):
+        return False
+    if address.startswith("git@") and domain == "github.com" and match.string[match.end():].startswith(":"):
+        return False
+    return not re.search(r"@\d+x\.(png|svg|webp|jpg|jpeg|gif|ico)$", address)
+
+
+def load_terms(root, filename):
+    if not filename:
+        return ()
+    try:
+        path = Path(filename).expanduser().resolve(strict=True)
+        if root.resolve() in path.parents or path == root.resolve():
+            errors.append("私有词表必须放在发布目录外")
+            return ()
+        terms = tuple(line.strip().casefold()
+                      for line in path.read_text(encoding="utf-8-sig").splitlines()
+                      if line.strip() and not line.lstrip().startswith("#"))
+    except (OSError, UnicodeError, RuntimeError):
+        errors.append("无法读取指定私有词表")
+        return ()
+    if not terms:
+        errors.append("指定私有词表为空")
+    return terms
+
+
+def check_public_text(root, filename=None, contacts=()):
+    approved = set()
+    for entry in contacts:
+        path, delimiter, address = entry.rpartition("=")
+        if not path or not delimiter or not EMAIL.fullmatch(address):
+            errors.append("公开联系地址格式应为相对路径=完整邮箱")
+            continue
+        approved.add((path, address.casefold()))
+    terms = load_terms(root, filename)
+    user = Path.home().name
+    home = re.compile(r"(?:/Users/|/home/|[A-Z]:[\\/]Users[\\/])" +
+                      re.escape(user) + r"(?![\w.-])", re.I)
+    docs = []
+    count = 0
+    for path in public_files(root):
+        relative = rel(path, root)
+        if path.is_symlink() or any((root / p).is_symlink() for p in path.relative_to(root).parents):
+            errors.append(f"{relative} 是符号链接，请单独核对发布内容")
+            continue
+        if not path.exists():
+            continue  # tracked file removed in the working tree
+        if not path.is_file():
+            warns.append(f"{relative} 非普通文件，请核对是否为子模块")
+            continue
+        try:
+            with path.open("rb") as stream:
+                if b"\0" in stream.read(8192):
+                    continue
+                stream.seek(0)
+                count += 1
+                clean = True
+                for lineno, raw in enumerate(stream, 1):
+                    line = raw.decode("utf-8", errors="replace")
+                    categories = []
+                    if CREDENTIAL.search(line):
+                        categories.append("疑似凭证")
+                    if "@" in line and any(
+                            private_email(m) and (relative, m.group().casefold()) not in approved
+                            for m in EMAIL.finditer(line)):
+                        categories.append("非示例邮箱")
+                    if user and ("/" in line or "\\" in line) and home.search(line):
+                        categories.append("本机用户路径")
+                    folded = line.casefold() if terms else ""
+                    if any(term in folded for term in terms):
+                        categories.append("私有词表命中")
+                    if categories:
+                        errors.append(f"{relative}:{lineno} {'、'.join(categories)}")
+                        clean = False
+                if clean and path.suffix.lower() in {".md", ".txt", ".html"}:
+                    docs.append(path)
+        except OSError:
+            errors.append(f"{relative} 无法读取")
+    infos.append(f"检查 {count} 份文本，私有词表" + ("已启用" if terms else "未配置"))
+    return docs
 
 
 def domain_allowed(domain):
@@ -189,18 +313,12 @@ def domain_allowed(domain):
                for s in DOMAIN_ALLOWLIST_SUFFIXES)
 
 
-def check_entities(root):
-    domains, emails, handles = {}, {}, {}
+def check_entities(root, docs):
+    domains, handles = {}, {}
     dom_re = re.compile(r"\b((?:[a-z0-9-]+\.)+([a-z]{2,}))(?!\()\b", re.I)
-    email_re = re.compile(r"\b([\w.+-]+@(?:[\w-]+\.)+[a-z]{2,})\b", re.I)
     handle_re = re.compile(r"github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\b")
-    for p in scan_doc_files(root):
+    for p in docs:
         text = p.read_text(encoding="utf-8", errors="replace")
-        for m in email_re.finditer(text):
-            email = m.group(1)
-            dom = email.split("@")[1]
-            if not domain_allowed(dom):
-                emails.setdefault(email, rel(p, root))
         for m in dom_re.finditer(text):
             dom, tld = m.group(1), m.group(2).lower()
             if tld in REAL_TLDS and not domain_allowed(dom) and not re.match(r"^[\d.]+$", dom):
@@ -209,8 +327,6 @@ def check_entities(root):
             h = m.group(1)
             if h.lower() not in {"heigeai", "blakexu", "polyformproject", "anthropics"}:
                 handles.setdefault(h, rel(p, root))
-    for email, loc in sorted(emails.items()):
-        warns.append(f"示例邮箱用了真实域: {email} ({loc}), 换成 user@example.com 这类保留域")
     if domains:
         items = sorted(domains.items())
         listing = ", ".join(f"{d}({loc})" for d, loc in items[:20])
@@ -234,21 +350,55 @@ def extract_readme_urls(text):
     return sorted(u for u in cleaned if "img.shields.io" not in u)
 
 
+def is_doc_link(url):
+    # Local examples, API endpoints and literal addresses are not public
+    # documentation. Do not contact them during an optional README check.
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if (parts.scheme not in {"http", "https"} or parts.username is not None
+                or parts.password is not None or parts.port not in {None, 80, 443}
+                or "." not in host or host.startswith("api.")
+                or host.endswith((".local", ".localhost", ".internal", ".lan"))
+                or any(host == x or host.endswith("." + x) for x in RESERVED)):
+            return False
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return bool(re.fullmatch(r"[a-z0-9.-]+[.][a-z]{2,}", host))
+        return False
+    except ValueError:
+        return False
+
+
+class DocumentRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_doc_link(newurl):
+            raise ValueError("非公共文档跳转")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def check_links(root):
     readme = root / "README.md"
     if not readme.exists():
         return
     urls = extract_readme_urls(readme.read_text(encoding="utf-8", errors="replace"))
-    for url in urls:
+    opener = urllib.request.build_opener(DocumentRedirect)
+    checked = 0
+    for index, url in enumerate(urls, 1):
+        if not is_doc_link(url):
+            continue
+        checked += 1
+        label = f"README 链接 #{index} ({urlsplit(url).hostname})"
         try:
             req = urllib.request.Request(url, method="GET",
                                          headers={"User-Agent": "Mozilla/5.0 (preflight-check)"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with opener.open(req, timeout=10) as resp:
                 if resp.status >= 400:
-                    warns.append(f"外链异常 {resp.status}: {url}")
-        except Exception as e:  # noqa: BLE001
-            warns.append(f"外链打不开: {url} ({e})")
-    infos.append(f"外链检查完成, 共 {len(urls)} 条(shields 徽章已跳过)")
+                    warns.append(f"外链异常 {resp.status}: {label}")
+        except Exception as exc:
+            warns.append(f"外链打不开: {label} ({getattr(exc, 'code', type(exc).__name__)})")
+    infos.append(f"外链检查完成，共 {checked} 条。另跳过 {len(urls) - checked} 条非文档或示例链接。")
 
 
 def main():
@@ -256,18 +406,25 @@ def main():
     parser.add_argument("repo_path")
     parser.add_argument("--check-links", action="store_true")
     parser.add_argument("--git-range", metavar="BASE..HEAD")
+    parser.add_argument("--denylist", default=os.environ.get("HEIGE_PREFLIGHT_DENYLIST"),
+                        help="仓库外的 UTF-8 私有词表，每行一条，# 开头为注释")
+    parser.add_argument("--public-contact", action="append", default=[], metavar="FILE=EMAIL",
+                        help="指定单个文件中已人工核实的公开联系地址，可重复指定")
     args = parser.parse_args()
-    root = Path(args.repo_path).expanduser()
+    root = Path(args.repo_path).expanduser().resolve()
     if not root.is_dir():
         print(f"目录不存在: {root}")
         sys.exit(2)
 
     check_required_files(root)
-    check_license(root)
+    if not (root / "LICENSE").is_symlink():
+        check_license(root)
     check_git_history(root, args.git_range)
-    check_skill_frontmatter(root)
-    check_entities(root)
-    if args.check_links:
+    if not (root / "SKILL.md").is_symlink():
+        check_skill_frontmatter(root)
+    docs = check_public_text(root, args.denylist, args.public_contact)
+    check_entities(root, docs)
+    if args.check_links and not errors:
         check_links(root)
 
     print(f"\n=== preflight: {root.resolve().name} ===")

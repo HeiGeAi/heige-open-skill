@@ -118,7 +118,7 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_github_domain_is_not_a_private_email_allowlist(self):
-        for email in ("private@github.com", "noreply@github.com.example.test"):
+        for email in ("private" + "@github.com", "noreply@github.com.example.test"):
             with self.subTest(email=email), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 self._create_repo(root, email)
@@ -138,7 +138,8 @@ class PreflightTests(unittest.TestCase):
             result = self._run_preflight(root, "--git-range", f"{base_sha}..HEAD")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("private@example.com", result.stdout)
+        self.assertNotIn("private@example.com", result.stdout)
+        self.assertIn("非 noreply 邮箱", result.stdout)
 
     def test_invalid_git_range_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -178,7 +179,7 @@ class PreflightTests(unittest.TestCase):
             env = dict(
                 os.environ,
                 GIT_COMMITTER_NAME="Leaky Committer",
-                GIT_COMMITTER_EMAIL="leaky@gmail.com",
+                GIT_COMMITTER_EMAIL="leaky@example.org",
             )
             subprocess.run(
                 [
@@ -197,7 +198,8 @@ class PreflightTests(unittest.TestCase):
             result = self._run_preflight(root)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("leaky@gmail.com", result.stdout)
+        self.assertNotIn("leaky@example.org", result.stdout)
+        self.assertIn("非 noreply 邮箱", result.stdout)
 
     def test_empty_repo_still_skips_history_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,7 +240,8 @@ class PreflightTests(unittest.TestCase):
             result = self._run_preflight(root)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("legacy@example.com", result.stdout)
+        self.assertNotIn("legacy@example.com", result.stdout)
+        self.assertIn("非 noreply 邮箱", result.stdout)
 
     def test_pipe_in_author_name_cannot_bypass_or_falsely_fail_email_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,8 +289,10 @@ class PreflightTests(unittest.TestCase):
             )
             bypass = self._run_preflight(root)
         self.assertEqual(bypass.returncode, 1, bypass.stdout + bypass.stderr)
-        self.assertIn("leaked-author@example.com", bypass.stdout)
-        self.assertIn("leaked-committer@example.com", bypass.stdout)
+        self.assertNotIn("leaked-author@example.com", bypass.stdout)
+        self.assertIn("非 noreply 邮箱", bypass.stdout)
+        self.assertNotIn("leaked-committer@example.com", bypass.stdout)
+        self.assertIn("非 noreply 邮箱", bypass.stdout)
 
     def test_extract_readme_urls_trims_backticks_cjk_punctuation_and_deduplicates(self):
         md = (

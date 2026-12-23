@@ -1,6 +1,6 @@
 # heige-open-skill
 
-![Skill](https://img.shields.io/badge/skill-1.0.1-7c3aed.svg)
+![Skill](https://img.shields.io/badge/skill-1.0.2-7c3aed.svg)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 ![Agents](https://img.shields.io/badge/agents-Claude%20Code%20·%20Codex%20·%20Cursor-orange.svg)
 ![Python](https://img.shields.io/badge/python-stdlib%20only-yellow.svg)
@@ -25,7 +25,7 @@
 
 | 你的需求 | 流水线给你 |
 |---|---|
-| 该用什么协议 | MIT / PolyForm NC 决策表 + 官方文本拉取命令 |
+| 该用什么协议 | MIT / MITNC / PolyForm NC 决策表 + 官方文本拉取命令 |
 | README 怎么写 | 旗舰款 / 轻量款两套骨架 + 徽章配色规范 |
 | 要不要加 CI | 两个真实 CI 模式（Python 矩阵 / Node 构建链） |
 | 提交身份怎么定 | 固定 noreply 身份，绝不泄私人邮箱 |
@@ -59,6 +59,18 @@ python3 ~/.claude/skills/heige-open-skill/scripts/preflight.py <你的仓库路�
 
 看到 `0 ERROR` 就过了硬闸门，再按 `references/checklist.md` 过一遍人工清单，就可以 push。
 
+### 发布内容检查
+
+Git 工作树会检查受控文件和尚未忽略的新文件，包含已跟踪的生成物。检查器按文件和行号报告疑似凭证、非示例邮箱、当前用户的绝对路径，不打印命中内容。二进制文件、压缩包内容和截图需要另行核对。
+
+仓库外的 UTF-8 私有词表每行一条，支持空行和以 # 开头的注释。用 `--denylist` 或环境变量 `HEIGE_PREFLIGHT_DENYLIST` 指定它。未配置词表时，报告会明示此项未启用。发布前需核对私有词表是否适用。已确认必须保留的公开联系方式可按文件使用 `--public-contact 文件路径=完整地址`，不影响 Git 身份检查。
+
+```bash
+python3 scripts/preflight.py . --denylist "$HOME/.config/release/terms.txt" --git-range BASE..HEAD --check-links
+```
+
+`--git-range` 只限定历史身份与提交信息检查。当前文件仍会全量检查。先清除敏感内容，再发起外链检查。外链检查跳过 IP 地址、本地或示例域名、API 子域和非常用端口，仍需人工核对公开链接。
+
 ## 多 Agent 支持
 
 主推 Claude Code。其他会读文件、能调 Python 的 agent 也能用。
@@ -83,6 +95,8 @@ git clone https://github.com/HeiGeAi/heige-open-skill.git
 ln -s "$(pwd)/heige-open-skill" ~/.claude/skills/heige-open-skill
 python3 ~/.claude/skills/heige-open-skill/scripts/preflight.py <your-repo> --check-links
 ```
+
+The scanner checks tracked and non-ignored untracked text files. Use `--denylist PATH` for a private newline-delimited file outside the repository. Review binary assets separately. A reviewed public contact can be scoped to one file with `--public-contact FILE=EMAIL`. Commit ranges never narrow the file scan.
 
 ## 致谢 | Credits
 

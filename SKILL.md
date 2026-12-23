@@ -1,6 +1,6 @@
 ---
 name: heige-open-skill
-description: 把自研的 skill、工具、项目开源发布到 GitHub 的完整发布流水线（以 HeiGeAi 组织的规范为范本）：协议选型（MIT / PolyForm NC）、徽章式双语 README、CI、提交身份规范、发布前自查清单、preflight 硬检查脚本。当用户说开源、发布到 GitHub、发个仓库、开源这个 skill、准备发布、发布前检查、开源前审查、发布新版本时使用；即使用户只说「把 XX 发出去」「这个项目可以开源了」「给它建个仓库」也应触发。
+description: 把自研的 skill、工具、项目开源发布到 GitHub 的完整发布流水线（以 HeiGeAi 组织的规范为范本）：协议选型（MIT / MITNC / PolyForm NC）、徽章式双语 README、CI、提交身份规范、发布前自查清单、preflight 硬检查脚本。当用户说开源、发布到 GitHub、发个仓库、开源这个 skill、准备发布、发布前检查、开源前审查、发布新版本时使用；即使用户只说「把 XX 发出去」「这个项目可以开源了」「给它建个仓库」也应触发。
 ---
 
 # 开源发布流水线
@@ -24,6 +24,7 @@ description: 把自研的 skill、工具、项目开源发布到 GitHub 的完�
 
 | 情况 | 协议 | 判断标准 |
 |---|---|---|
+| 已声明 LicenseRef-MITNC-1.0 | MITNC | 按原项目 LICENSE 和适用版本核对，保留第三方声明 |
 | 纯工具、无商业顾虑 | MIT | 随便用随便改随便分享 |
 | 商业化重、可货币化的旗舰款 | PolyForm Noncommercial 1.0.0 | 要挡未授权商用，留货币化口子 |
 
@@ -52,6 +53,8 @@ description: 把自研的 skill、工具、项目开源发布到 GitHub 的完�
 python3 scripts/preflight.py <repo-path>              # 基础检查
 python3 scripts/preflight.py <repo-path> --check-links  # 加外链存活检查（发布前必跑一次）
 ```
+
+发布前用 `--denylist` 指定仓库外的私有词表。核对已跟踪内容和未忽略的新文件，单独审查压缩包与截图。仅对确认过的公开联系方式使用 `--public-contact 相对路径=完整地址`。提交范围用 `--git-range BASE..HEAD` 指定，文件检查仍覆盖整个工作树。
 
 脚本检查：必备文件、LICENSE 类型与 Required Notice、git 历史邮箱泄露、Co-Authored-By 残留、SKILL.md frontmatter 合规（skill 仓库）、外部实体清单（域名/邮箱/句柄，供人工核查）、外链存活。**ERROR 必须清零，WARN 逐条人工判断。**
 
