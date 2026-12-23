@@ -1,7 +1,7 @@
 """Use only invented examples. No contact details or real credentials in fixtures."""
 import os
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 import tempfile
@@ -134,3 +134,40 @@ class ReleaseChecks(unittest.TestCase):
                     "https://user:sample@host.test/"):
             self.assertFalse(gate.is_doc_link(url))
         self.assertTrue(gate.is_doc_link("https://github.com/HeiGeAi/heige-open-skill"))
+
+    def test_release_paths_use_shared_format_on_windows(self):
+        spec = importlib.util.spec_from_file_location("gate", SCRIPT)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        root = PureWindowsPath("C:/public")
+        self.assertEqual(gate.rel(root / "docs" / "faq.md", root), "docs/faq.md")
+
+    def test_unicode_bom_scripts_are_checked_before_binary_filter(self):
+        import codecs
+
+        rules = self.home / "demo-terms.txt"
+        rules.write_text("SyntheticPrivateLabel\n", encoding="utf-8")
+        script = self.root / "demo.ps1"
+        for codec, bom in (("utf-16-le", codecs.BOM_UTF16_LE), ("utf-16-be", codecs.BOM_UTF16_BE),
+                           ("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)):
+            with self.subTest(codec=codec):
+                script.write_bytes(bom + "# demo\r\n# SyntheticPrivateLabel\r\n".encode(codec))
+                code, text = self.scan("--denylist", str(rules))
+                self.assertEqual(code, 1, text)
+                self.assertIn("demo.ps1:2", text)
+                self.assertNotIn("SyntheticPrivateLabel", text)
+                script.write_bytes(bom + "# 示例\r\n".encode(codec))
+                self.assertEqual(self.scan("--denylist", str(rules))[0], 0)
+        script.write_bytes(codecs.BOM_UTF16_LE + b"x")
+        self.assertEqual(self.scan()[0], 1)
+        script.write_bytes(b"\x00\x01\x02SyntheticPrivateLabel")
+        self.assertEqual(self.scan("--denylist", str(rules))[0], 0)
+
+    def test_wide_text_documents_use_same_decoding_as_source_scan(self):
+        self.put("README.md", "# intro")
+        (self.root / "README.md").write_text("# Example\nhttps://fixture.dev/wiki\n", encoding="utf-16")
+        (self.root / "LICENSE").write_text("MIT License\n\nCopyright 2026 HeiGeAi\n", encoding="utf-32")
+        code, text = self.scan()
+        self.assertEqual(code, 0, text)
+        self.assertIn("协议: MIT\n", text)
+        self.assertIn("fixture.dev", text)

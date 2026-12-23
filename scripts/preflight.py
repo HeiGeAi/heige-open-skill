@@ -17,6 +17,8 @@
 """
 
 import argparse
+import codecs
+import io
 import ipaddress
 import os
 import re
@@ -43,9 +45,28 @@ errors, warns, infos = [], [], []
 
 def rel(path, root):
     try:
-        return str(path.relative_to(root))
+        return path.relative_to(root).as_posix()
     except ValueError:
         return str(path)
+
+
+def text_codec(sample):
+    """Recognize BOM-marked Windows text before treating NUL bytes as binary."""
+    # The UTF-32 little-endian mark starts with the UTF-16 little-endian mark.
+    if sample.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "utf-32"
+    if sample.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if sample.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    return None if b"\0" in sample else "utf-8"
+
+
+def document_text(path):
+    with path.open("rb") as stream:
+        encoding = text_codec(stream.read(8192)) or "utf-8"
+        stream.seek(0)
+        return io.TextIOWrapper(stream, encoding=encoding, errors="replace").read()
 
 
 def check_required_files(root):
@@ -61,7 +82,7 @@ def check_license(root):
     lic = root / "LICENSE"
     if not lic.exists():
         return
-    text = lic.read_text(encoding="utf-8", errors="replace")
+    text = document_text(lic)
     spdx = re.search(r"^SPDX-License-Identifier:\s*([^\r\n]+)", text, re.M)
     identifier = spdx.group(1).strip() if spdx else ""
     if identifier == "LicenseRef-MITNC-1.0":
@@ -162,7 +183,7 @@ def check_skill_frontmatter(root):
     skill_md = root / "SKILL.md"
     if not skill_md.exists():
         return
-    text = skill_md.read_text(encoding="utf-8", errors="replace")
+    text = document_text(skill_md)
     keys, name_val = parse_frontmatter_keys(text)
     if keys is None:
         errors.append("SKILL.md 缺 frontmatter")
@@ -258,7 +279,7 @@ def check_public_text(root, filename=None, contacts=()):
         if not path or not delimiter or not EMAIL.fullmatch(address):
             errors.append("公开联系地址格式应为相对路径=完整邮箱")
             continue
-        approved.add((path, address.casefold()))
+        approved.add((Path(path).as_posix(), address.casefold()))
     terms = load_terms(root, filename)
     user = Path.home().name
     home = re.compile(r"(?:/Users/|/home/|[A-Z]:[\\/]Users[\\/])" +
@@ -277,13 +298,16 @@ def check_public_text(root, filename=None, contacts=()):
             continue
         try:
             with path.open("rb") as stream:
-                if b"\0" in stream.read(8192):
+                encoding = text_codec(stream.read(8192))
+                if encoding is None:
                     continue
                 stream.seek(0)
                 count += 1
                 clean = True
-                for lineno, raw in enumerate(stream, 1):
-                    line = raw.decode("utf-8", errors="replace")
+                # A malformed declared Unicode encoding must never count as a clean scan.
+                text = io.TextIOWrapper(stream, encoding=encoding,
+                                        errors="replace" if encoding == "utf-8" else "strict")
+                for lineno, line in enumerate(text, 1):
                     categories = []
                     if CREDENTIAL.search(line):
                         categories.append("疑似凭证")
@@ -301,8 +325,8 @@ def check_public_text(root, filename=None, contacts=()):
                         clean = False
                 if clean and path.suffix.lower() in {".md", ".txt", ".html"}:
                     docs.append(path)
-        except OSError:
-            errors.append(f"{relative} 无法读取")
+        except (OSError, UnicodeError):
+            errors.append(f"{relative} 无法读取或编码错误")
     infos.append(f"检查 {count} 份文本，私有词表" + ("已启用" if terms else "未配置"))
     return docs
 
@@ -318,7 +342,7 @@ def check_entities(root, docs):
     dom_re = re.compile(r"\b((?:[a-z0-9-]+\.)+([a-z]{2,}))(?!\()\b", re.I)
     handle_re = re.compile(r"github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\b")
     for p in docs:
-        text = p.read_text(encoding="utf-8", errors="replace")
+        text = document_text(p)
         for m in dom_re.finditer(text):
             dom, tld = m.group(1), m.group(2).lower()
             if tld in REAL_TLDS and not domain_allowed(dom) and not re.match(r"^[\d.]+$", dom):
@@ -382,7 +406,7 @@ def check_links(root):
     readme = root / "README.md"
     if not readme.exists():
         return
-    urls = extract_readme_urls(readme.read_text(encoding="utf-8", errors="replace"))
+    urls = extract_readme_urls(document_text(readme))
     opener = urllib.request.build_opener(DocumentRedirect)
     checked = 0
     for index, url in enumerate(urls, 1):
